@@ -20,12 +20,14 @@ defmodule Ragistry.Machine do
   end
 
   def count_match(name, key, pattern, guards \\ []) do
+    :ets.match_spec_compile([{{:_, pattern}, guards, [true]}])
     server = Server.id(name)
     {:ok, count, _} = :ra.process_command(server, {:count_match, key, pattern, guards})
     count
   end
 
   def count_select(name, spec) do
+    :ets.match_spec_compile(spec)
     server = Server.id(name)
     {:ok, count, _} = :ra.process_command(server, {:count_select, spec})
     count
@@ -49,6 +51,7 @@ defmodule Ragistry.Machine do
   end
 
   def match(name, key, pattern, guards \\ []) do
+    :ets.match_spec_compile([{{:_, pattern}, guards, [true]}])
     server = Server.id(name)
     {:ok, matches, _} = :ra.process_command(server, {:match, key, pattern, guards})
     matches
@@ -67,12 +70,14 @@ defmodule Ragistry.Machine do
   end
 
   def select(name, spec) do
+    :ets.match_spec_compile(spec)
     server = Server.id(name)
     {:ok, results, _} = :ra.process_command(server, {:select, spec})
     results
   end
 
   def unregister_match(name, key, pattern, guards \\ []) do
+    :ets.match_spec_compile([{{self(), pattern}, guards, [true]}])
     server = Server.id(name)
     {:ok, :ok, _} = :ra.process_command(server, {:unregister_match, key, pattern, guards, self()})
     :ok
@@ -163,6 +168,8 @@ defmodule Ragistry.Machine do
       end)
 
     {%{state | entries: put_entries(state.entries, key, remaining)}, :ok, []}
+  rescue
+    ArgumentError -> {state, {:error, :invalid_match_spec}, []}
   end
 
   # Used by Ragistry.Machine.lookup/2
@@ -210,6 +217,8 @@ defmodule Ragistry.Machine do
       end)
 
     {state, count, []}
+  rescue
+    ArgumentError -> {state, {:error, :invalid_match_spec}, []}
   end
 
   # Used by Ragistry.Machine.count_select/2
@@ -226,6 +235,8 @@ defmodule Ragistry.Machine do
       |> Enum.count(&(&1 === true))
 
     {state, count, []}
+  rescue
+    ArgumentError -> {state, {:error, :invalid_match_spec}, []}
   end
 
   # Used by Ragistry.Machine.delete_meta/2
@@ -262,6 +273,8 @@ defmodule Ragistry.Machine do
       end)
 
     {state, matches, []}
+  rescue
+    ArgumentError -> {state, {:error, :invalid_match_spec}, []}
   end
 
   # Used by Ragistry.Machine.meta/2
@@ -288,6 +301,8 @@ defmodule Ragistry.Machine do
       end)
 
     {state, results, []}
+  rescue
+    ArgumentError -> {state, {:error, :invalid_match_spec}, []}
   end
 
   # Used by Ragistry.Machine.values/3
