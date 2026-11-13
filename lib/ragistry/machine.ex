@@ -147,15 +147,8 @@ defmodule Ragistry.Machine do
 
   # Used by Ragistry.Machine.unregister/2
   def apply(_meta, {:unregister, key, pid}, state) do
-    case Map.get(state.entries, key) do
-      nil ->
-        {state, :ok, []}
-
-      entries ->
-        new_entries = Enum.reject(entries, fn {p, _} -> p == pid end)
-        new_state = put_in(state.entries[key], new_entries)
-        {new_state, :ok, []}
-    end
+    remaining = Enum.reject(Map.get(state.entries, key, []), fn {p, _} -> p == pid end)
+    {%{state | entries: put_entries(state.entries, key, remaining)}, :ok, []}
   end
 
   # Used by Ragistry.Machine.unregister_match/4
@@ -169,13 +162,7 @@ defmodule Ragistry.Machine do
         :ets.match_spec_run([entry], compiled_ms) == [true]
       end)
 
-    entries =
-      case remaining do
-        [] -> Map.delete(state.entries, key)
-        _ -> Map.put(state.entries, key, remaining)
-      end
-
-    {%{state | entries: entries}, :ok, []}
+    {%{state | entries: put_entries(state.entries, key, remaining)}, :ok, []}
   end
 
   # Used by Ragistry.Machine.lookup/2
@@ -188,8 +175,9 @@ defmodule Ragistry.Machine do
   def apply(_meta, {:down, pid, _reason}, state) do
     # Filter out entries for the downed process
     new_entries =
-      Map.new(state.entries, fn {key, entries} ->
-        {key, Enum.reject(entries, fn {p, _} -> p == pid end)}
+      Enum.reduce(state.entries, %{}, fn {key, entries}, acc ->
+        remaining = Enum.reject(entries, fn {p, _} -> p == pid end)
+        put_entries(acc, key, remaining)
       end)
 
     new_state = %{state | entries: new_entries}
@@ -350,6 +338,9 @@ defmodule Ragistry.Machine do
   end
 
   # Internal functions
+  defp put_entries(entries, key, []), do: Map.delete(entries, key)
+  defp put_entries(entries, key, remaining), do: Map.put(entries, key, remaining)
+
   defp apply_mfa_or_fun([], _) do
     :ok
   end
