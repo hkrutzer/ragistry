@@ -83,11 +83,40 @@ defmodule Ragistry.Machine do
     :ok
   end
 
-  def update_value(name, key, value) do
+  def update_value(name, key, callback) when is_function(callback, 1) do
     server = Server.id(name)
-    {:ok, result, _} = :ra.process_command(server, {:update_value, key, value, self()})
-    result
+
+    {:ok, current, _} =
+      :ra.consistent_query(server, {__MODULE__, :value_for_update, [key, self()]})
+
+    case current do
+      {:ok, old_value} ->
+        # Don't replicate executable callbacks.
+        new_value = callback.(old_value)
+
+        {:ok, result, _} =
+          :ra.process_command(server, {:replace_value, key, self(), old_value, new_value})
+
+        result
+
+      :error ->
+        :error
+
+      {:error, :duplicate_registry} ->
+        raise ArgumentError, "update_value/3 is not supported for duplicate registries"
+    end
   end
+
+  @doc false
+  def value_for_update(key, pid, %{kind: :unique} = state) do
+    case Map.get(state.entries, key) do
+      [{^pid, value}] -> {:ok, value}
+      _ -> :error
+    end
+  end
+
+  def value_for_update(_key, _pid, %{kind: :duplicate}), do: {:error, :duplicate_registry}
+  def value_for_update(_key, _pid, %{kind: nil}), do: :error
 
   def values(name, key, pid) do
     server = Server.id(name)
@@ -317,12 +346,10 @@ defmodule Ragistry.Machine do
   end
 
   # Used by Ragistry.Machine.update_value/3
-  def apply(_meta, {:update_value, key, callback, pid}, %{kind: :unique} = state) do
+  def apply(_meta, {:replace_value, key, pid, old_value, new_value}, state) do
     case Map.get(state.entries, key) do
-      [{^pid, old_value}] ->
-        new_value = callback.(old_value)
-        new_state = put_in(state.entries[key], [{pid, new_value}])
-        {new_state, {new_value, old_value}}
+      [{^pid, ^old_value}] when state.kind == :unique ->
+        {put_in(state.entries[key], [{pid, new_value}]), {new_value, old_value}, []}
 
       _ ->
         {state, :error, []}
