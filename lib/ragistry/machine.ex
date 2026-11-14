@@ -348,9 +348,8 @@ defmodule Ragistry.Machine do
     end
   end
 
-  def unregister_name({registry, key, _value}) do
-    unregister(registry, key)
-  end
+  def unregister_name({registry, key}), do: unregister(registry, key)
+  def unregister_name({registry, key, _value}), do: unregister_name({registry, key})
 
   # Internal functions
   defp put_entries(entries, key, []), do: Map.delete(entries, key)

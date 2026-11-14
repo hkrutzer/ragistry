@@ -58,4 +58,15 @@ defmodule Ragistry do
 
   @doc false
   defdelegate register_name(via, pid), to: Ragistry.Machine
+
+  @doc false
+  defdelegate unregister_name(via), to: Ragistry.Machine
+
+  @doc false
+  def send(via, message) do
+    case whereis_name(via) do
+      :undefined -> :erlang.error(:badarg, [via, message])
+      pid -> Kernel.send(pid, message)
+    end
+  end
 end
