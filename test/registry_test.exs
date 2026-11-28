@@ -1,6 +1,7 @@
 defmodule Ragistry.RegistryTest do
   use ExUnitCluster.Case, async: true
   alias Ragistry.Test.ClusterScenario, as: Cluster
+  alias Ragistry.Test.RegistryScenario, as: Scenario
 
   test "basic registration works", %{cluster: cluster} do
     # Start two nodes in our cluster
@@ -48,14 +49,19 @@ defmodule Ragistry.RegistryTest do
           end)
       )
 
-    # Verify registration is visible from the other node
-    [{^test_pid, _}] =
-      ExUnitCluster.call(cluster, node2, Ragistry, :lookup, [:my_registry, :test_proc])
+    # The spawned process may not have registered when spawn/1 returns.
+    Scenario.assert_eventually(fn ->
+      assert [{^test_pid, _}] =
+               ExUnitCluster.call(cluster, node2, Ragistry, :lookup, [:my_registry, :test_proc])
+    end)
 
     ExUnitCluster.call(cluster, node1, Process, :exit, [test_pid, :kill])
 
-    # Verify process death is detected on the other node
-    [] = ExUnitCluster.call(cluster, node2, Ragistry, :lookup, [:my_registry, :test_proc])
+    # Process death and registry cleanup are separate asynchronous events.
+    Scenario.assert_eventually(fn ->
+      assert [] ==
+               ExUnitCluster.call(cluster, node2, Ragistry, :lookup, [:my_registry, :test_proc])
+    end)
   end
 
   test "registration visible to newly joined node", %{cluster: cluster} do
