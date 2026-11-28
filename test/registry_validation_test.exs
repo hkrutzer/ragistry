@@ -26,18 +26,23 @@ defmodule Ragistry.RegistryValidationTest do
     end)
   end
 
-  test "the machine rejects malformed match commands without changing state" do
+  test "the machine rejects malformed match queries and commands" do
     state = %{entries: %{key: [{self(), :value}]}, kind: :unique, meta: %{}}
 
-    for command <- [
-          {:select, [:invalid]},
-          {:count_select, [:invalid]},
-          {:match, :key, :_, [{:invalid_guard}]},
-          {:count_match, :key, :_, [{:invalid_guard}]},
-          {:unregister_match, :key, :_, [{:invalid_guard}], self()}
+    for {query, args} <- [
+          query_select: [[:invalid]],
+          query_count_select: [[:invalid]],
+          query_match: [:key, :_, [{:invalid_guard}]],
+          query_count_match: [:key, :_, [{:invalid_guard}]]
         ] do
-      assert {^state, {:error, :invalid_match_spec}, _} =
-               Ragistry.Machine.apply(%{index: 1}, command, state)
+      assert {:error, :invalid_match_spec} = apply(Ragistry.Machine, query, args ++ [state])
     end
+
+    assert {^state, {:error, :invalid_match_spec}, _} =
+             Ragistry.Machine.apply(
+               %{index: 1},
+               {:unregister_match, :key, :_, [{:invalid_guard}], self()},
+               state
+             )
   end
 end

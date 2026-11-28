@@ -15,21 +15,24 @@ defmodule Ragistry.Machine do
 
   def count(name) do
     server = Server.id(name)
-    {:ok, count, _} = :ra.process_command(server, {:count})
+    {:ok, count, _} = :ra.consistent_query(server, {__MODULE__, :query_count, []})
     count
   end
 
   def count_match(name, key, pattern, guards \\ []) do
     :ets.match_spec_compile([{{:_, pattern}, guards, [true]}])
     server = Server.id(name)
-    {:ok, count, _} = :ra.process_command(server, {:count_match, key, pattern, guards})
+
+    {:ok, count, _} =
+      :ra.consistent_query(server, {__MODULE__, :query_count_match, [key, pattern, guards]})
+
     count
   end
 
   def count_select(name, spec) do
     :ets.match_spec_compile(spec)
     server = Server.id(name)
-    {:ok, count, _} = :ra.process_command(server, {:count_select, spec})
+    {:ok, count, _} = :ra.consistent_query(server, {__MODULE__, :query_count_select, [spec]})
     count
   end
 
@@ -46,20 +49,23 @@ defmodule Ragistry.Machine do
 
   def keys(name, pid) do
     server = Server.id(name)
-    {:ok, keys, _} = :ra.process_command(server, {:keys, pid})
+    {:ok, keys, _} = :ra.consistent_query(server, {__MODULE__, :query_keys, [pid]})
     keys
   end
 
   def match(name, key, pattern, guards \\ []) do
     :ets.match_spec_compile([{{:_, pattern}, guards, [true]}])
     server = Server.id(name)
-    {:ok, matches, _} = :ra.process_command(server, {:match, key, pattern, guards})
+
+    {:ok, matches, _} =
+      :ra.consistent_query(server, {__MODULE__, :query_match, [key, pattern, guards]})
+
     matches
   end
 
   def meta(name, key) do
     server = Server.id(name)
-    {:ok, value, _} = :ra.process_command(server, {:get_meta, key})
+    {:ok, value, _} = :ra.consistent_query(server, {__MODULE__, :query_get_meta, [key]})
     value
   end
 
@@ -72,7 +78,7 @@ defmodule Ragistry.Machine do
   def select(name, spec) do
     :ets.match_spec_compile(spec)
     server = Server.id(name)
-    {:ok, results, _} = :ra.process_command(server, {:select, spec})
+    {:ok, results, _} = :ra.consistent_query(server, {__MODULE__, :query_select, [spec]})
     results
   end
 
@@ -120,7 +126,7 @@ defmodule Ragistry.Machine do
 
   def values(name, key, pid) do
     server = Server.id(name)
-    {:ok, values, _} = :ra.process_command(server, {:values, key, pid})
+    {:ok, values, _} = :ra.consistent_query(server, {__MODULE__, :query_values, [key, pid]})
     values
   end
 
@@ -143,7 +149,7 @@ defmodule Ragistry.Machine do
   def lookup(name, key) do
     server = Server.id(name)
 
-    case :ra.process_command(server, {:lookup, key}) do
+    case :ra.consistent_query(server, {__MODULE__, :query_lookup, [key]}) do
       {:ok, entries, _} -> entries
       error -> raise error
     end
@@ -201,12 +207,6 @@ defmodule Ragistry.Machine do
     ArgumentError -> {state, {:error, :invalid_match_spec}, []}
   end
 
-  # Used by Ragistry.Machine.lookup/2
-  def apply(_meta, {:lookup, key}, state) do
-    result = Map.get(state.entries, key, [])
-    {state, result, []}
-  end
-
   # Used internally for process monitoring
   def apply(_meta, {:down, pid, _reason}, state) do
     # Filter out entries for the downed process
@@ -220,129 +220,16 @@ defmodule Ragistry.Machine do
     {new_state, :ok, []}
   end
 
-  # Used by Ragistry.Machine.count/1
-  def apply(_meta, {:count}, state) do
-    count =
-      Enum.reduce(state.entries, 0, fn {_key, entries}, total ->
-        total + length(entries)
-      end)
-
-    {state, count, []}
-  end
-
-  # Used by Ragistry.Machine.count_match/4
-  def apply(_meta, {:count_match, key, pattern, guards}, state) do
-    match_spec = [{{:_, pattern}, guards, [~c"$_"]}]
-    compiled_ms = :ets.match_spec_compile(match_spec)
-
-    count =
-      state.entries
-      |> Map.get(key, [])
-      |> Enum.count(fn entry ->
-        case :ets.match_spec_run([entry], compiled_ms) do
-          [_] -> true
-          [] -> false
-        end
-      end)
-
-    {state, count, []}
-  rescue
-    ArgumentError -> {state, {:error, :invalid_match_spec}, []}
-  end
-
-  # Used by Ragistry.Machine.count_select/2
-  def apply(_meta, {:count_select, spec}, state) do
-    compiled_ms = :ets.match_spec_compile(spec)
-
-    count =
-      state.entries
-      |> Enum.flat_map(fn {key, entries} ->
-        entries
-        |> Enum.map(fn {pid, value} -> {key, pid, value} end)
-        |> :ets.match_spec_run(compiled_ms)
-      end)
-      |> Enum.count(&(&1 === true))
-
-    {state, count, []}
-  rescue
-    ArgumentError -> {state, {:error, :invalid_match_spec}, []}
-  end
-
   # Used by Ragistry.Machine.delete_meta/2
   def apply(_meta, {:delete_meta, key}, state) do
     new_state = update_in(state.meta, &Map.delete(&1, key))
     {new_state, :ok, []}
   end
 
-  # Used by Ragistry.Machine.keys/2
-  def apply(_meta, {:keys, pid}, state) do
-    keys =
-      for {key, entries} <- state.entries,
-          {entry_pid, _value} <- entries,
-          entry_pid == pid,
-          do: key
-
-    {state, keys, []}
-  end
-
-  # Used by Ragistry.Machine.match/4
-  def apply(_meta, {:match, key, pattern, guards}, state) do
-    # Create match spec that matches on the {pid, value} structure
-    match_spec = [{{:_, pattern}, guards, [~c"$_"]}]
-    compiled_ms = :ets.match_spec_compile(match_spec)
-
-    matches =
-      state.entries
-      |> Map.get(key, [])
-      |> Enum.filter(fn entry ->
-        case :ets.match_spec_run([entry], compiled_ms) do
-          [_] -> true
-          [] -> false
-        end
-      end)
-
-    {state, matches, []}
-  rescue
-    ArgumentError -> {state, {:error, :invalid_match_spec}, []}
-  end
-
-  # Used by Ragistry.Machine.meta/2
-  def apply(_meta, {:get_meta, key}, state) do
-    {state, Map.fetch(state.meta, key), []}
-  end
-
   # Used by Ragistry.Machine.put_meta/3
   def apply(_meta, {:put_meta, key, value}, state) do
     new_state = put_in(state.meta[key], value)
     {new_state, :ok, []}
-  end
-
-  # Used by Ragistry.Machine.select/2
-  def apply(_meta, {:select, spec}, state) do
-    compiled_ms = :ets.match_spec_compile(spec)
-
-    results =
-      state.entries
-      |> Enum.flat_map(fn {key, entries} ->
-        entries
-        |> Enum.map(fn {pid, value} -> {key, pid, value} end)
-        |> :ets.match_spec_run(compiled_ms)
-      end)
-
-    {state, results, []}
-  rescue
-    ArgumentError -> {state, {:error, :invalid_match_spec}, []}
-  end
-
-  # Used by Ragistry.Machine.values/3
-  def apply(_meta, {:values, key, pid}, state) do
-    values =
-      state.entries
-      |> Map.get(key, [])
-      |> Enum.filter(fn {p, _} -> p == pid end)
-      |> Enum.map(fn {_, value} -> value end)
-
-    {state, values, []}
   end
 
   # Used by Ragistry.Machine.update_value/3
@@ -354,6 +241,103 @@ defmodule Ragistry.Machine do
       _ ->
         {state, :error, []}
     end
+  end
+
+  @doc false
+  def query_lookup(key, state) do
+    Map.get(state.entries, key, [])
+  end
+
+  @doc false
+  def query_count(state) do
+    Enum.reduce(state.entries, 0, fn {_key, entries}, total ->
+      total + length(entries)
+    end)
+  end
+
+  @doc false
+  def query_count_match(key, pattern, guards, state) do
+    match_spec = [{{:_, pattern}, guards, [~c"$_"]}]
+    compiled_ms = :ets.match_spec_compile(match_spec)
+
+    state.entries
+    |> Map.get(key, [])
+    |> Enum.count(fn entry ->
+      case :ets.match_spec_run([entry], compiled_ms) do
+        [_] -> true
+        [] -> false
+      end
+    end)
+  rescue
+    ArgumentError -> {:error, :invalid_match_spec}
+  end
+
+  @doc false
+  def query_count_select(spec, state) do
+    compiled_ms = :ets.match_spec_compile(spec)
+
+    state.entries
+    |> Enum.flat_map(fn {key, entries} ->
+      entries
+      |> Enum.map(fn {pid, value} -> {key, pid, value} end)
+      |> :ets.match_spec_run(compiled_ms)
+    end)
+    |> Enum.count(&(&1 === true))
+  rescue
+    ArgumentError -> {:error, :invalid_match_spec}
+  end
+
+  @doc false
+  def query_keys(pid, state) do
+    for {key, entries} <- state.entries,
+        {entry_pid, _value} <- entries,
+        entry_pid == pid,
+        do: key
+  end
+
+  @doc false
+  def query_match(key, pattern, guards, state) do
+    # Create match spec that matches on the {pid, value} structure
+    match_spec = [{{:_, pattern}, guards, [~c"$_"]}]
+    compiled_ms = :ets.match_spec_compile(match_spec)
+
+    state.entries
+    |> Map.get(key, [])
+    |> Enum.filter(fn entry ->
+      case :ets.match_spec_run([entry], compiled_ms) do
+        [_] -> true
+        [] -> false
+      end
+    end)
+  rescue
+    ArgumentError -> {:error, :invalid_match_spec}
+  end
+
+  @doc false
+  def query_get_meta(key, state) do
+    Map.fetch(state.meta, key)
+  end
+
+  @doc false
+  def query_select(spec, state) do
+    compiled_ms = :ets.match_spec_compile(spec)
+
+    state.entries
+    |> Enum.flat_map(fn {key, entries} ->
+      entries
+      |> Enum.map(fn {pid, value} -> {key, pid, value} end)
+      |> :ets.match_spec_run(compiled_ms)
+    end)
+  rescue
+    ArgumentError -> {:error, :invalid_match_spec}
+  end
+
+  @doc false
+  def query_values(key, pid, state) do
+    state.entries
+    |> Map.get(key, [])
+    |> Enum.filter(fn {p, _} -> p == pid end)
+    |> Enum.map(fn {_, value} -> value end)
   end
 
   # Functions used for "via" registration
